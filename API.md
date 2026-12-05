@@ -422,7 +422,7 @@ const buttonId = await System.dialog.custom({
   ],
 });
 
-// 5. 汎用ファイル選択ダイアログ (※ System.dialog ではなく System 直下)
+// 5. 汎用ファイル選択ダイアログ (System.showOpenFilePicker / System.dialog.showOpenFilePicker)
 const filePath = await System.showOpenFilePicker({
   title: "画像を選択",
   startPath: "/home/admin/Pictures",
@@ -527,8 +527,8 @@ const bytes = await System.fs.readFileAsBytes(`${home}/icon.png`); // Uint8Array
 
 // ディレクトリ・情報・削除・移動
 await System.fs.mkdir(`${home}/docs`, { recursive: true });
-const entries = await System.fs.readdir(home); // [{ name, path, type, owner, mode, size, createdAt, modifiedAt }, ...]
-const info    = await System.fs.stat(`${home}/note.txt`);
+const entries = await System.fs.readdir(home); // [{ name, type, path }, ...]
+const info    = await System.fs.stat(`${home}/note.txt`); // { path, type, size, owner, mode, createdAt, modifiedAt }
 const ok      = await System.fs.exists(`${home}/note.txt`);
 await System.fs.rename(`${home}/note.txt`, `${home}/memo.txt`);
 await System.fs.remove(`${home}/docs`, { recursive: true });
@@ -594,12 +594,17 @@ await System.registry.registerFromUrl("https://example.com/myapp/");
 await System.registry.uninstall("com.example.myapp");
 ```
 
-#### `registerFromUrl(url)` の動作フロー
+#### `registerFromUrl(url)` の現行動作フロー
 
-1. URL を検証（`https://`、同一オリジンの相対パス `./`・`/`、`http://localhost` のみ許可）し、`{url}/define.json` を `fetch` して `ESKitManifest.validate()` で検証します。**登録時にはエントリポイントのコードは実行しません。**
-2. `<eskit-dialog>` でアプリ名・バージョン・ID・説明・要求権限をユーザーに提示して確認します。
-3. 承認されるとレジストリに登録し、VFS（管理者は `/system/installed-apps.json`、一般ユーザーは `/home/{userId}/.config/installed-apps.json`）に保存し、`registry:installed` を発行します。
-4. 実際のコード読み込みは `System.loadApp()` 実行時に Native `import()` で行われます。
+1. **URL の簡易判定とマニフェスト取得:** 入力のディレクトリ URL に対し、文字列の先頭一致（`startsWith()`）で `"https://"`, `"./"`, `"/"`, `"http://localhost"` のいずれかに該当するかのみを簡易判定します。末尾の `/` を補完したうえで `{dir}define.json` を `fetch` し、`ESKitManifest.validate()` で必須項目や型を検証します。**登録時にはエントリポイントのコードは実行しません。**
+2. **ユーザー確認（条件付き）:** `window.System?.dialog` が存在する場合は、`<eskit-dialog>` でアプリ名・バージョン・ID・説明・要求権限を提示してユーザーに確認します。**確認ダイアログが存在しない場合（`System.dialog` が利用できない状態・呼び出し経路）は、ユーザー確認が省略されて登録処理が続行されます。**
+3. **登録と永続化:** 承認後（または確認ダイアログ不在時）にレジストリへ登録し、VFS（管理者は `/system/installed-apps.json`、一般ユーザーは `/home/{userId}/.config/installed-apps.json`）へ保存して `registry:installed` を発行します（同一 `id` が既にある場合は上書きされ、VFS 保存失敗時は警告ログのみで処理が続行されます。起動時の `loadInstalledApps()` は保存済み定義を再検証せずに復元します）。
+4. **コード実行:** 実際のアプリコード読み込みは `System.loadApp()` 実行時に Native `import()` で行われます。
+
+> **現行仕様の制約と計画（Phase 9.3）に関する注意:**
+> - **URL 検証は `startsWith()` による簡易判定です:** `new URL()` による厳密なオリジン・ホスト検証、リダイレクト制御、`entry` パスの基準ディレクトリ外への逸脱チェックは実装されていません（例えば `"http://localhost"` で始まる別ホスト文字列も判定を通過します）。
+> - **未実装の計画項目との区別:** `new URL()` による厳格な URL / `entry` 検証、確認 UI 不在時の自動承認禁止（確認 UI 必須化）、Manifest URL 直接受付、ID 衝突の上書き防止と明示更新フローは **Phase 9.3**（[PLAN.md](PLAN.md#93-軽量アプリ登録配布連携と-pwa次点)）で実装予定であり、現行仕様には含まれません。
+> - **同一 Realm 実行と信頼モデル:** 外部アプリは組み込みアプリおよび ESKit 本体と**同一 JavaScript Realm** で実行されます（[1.5 権限モデル](#15-権限モデル) も参照）。権限モデル・`ESKitApp.fs`・`define.json` 検証は協調的な API 利用を制御する仕組みであり、悪意あるコードによる同一 Origin 内の `window.System`・DOM・ストレージ（IndexedDB / `localStorage`）・Native `fetch()` へのアクセスを防ぐ**セキュリティ上の隔離境界ではありません**。信頼できるソースのアプリのみ登録してください。
 
 ---
 
@@ -656,6 +661,7 @@ System.events.emit("custom:event", { foo: "bar" });
 | `permissions:changed` | `{ appId, permission?, state }` | 権限の許可・拒否・取り消し時 |
 | `user:created` | `{ user }` | 初回デフォルトユーザー等作成時 |
 | `user:logged-in` / `user:logged-out` | `{ user }` | ログイン / ログアウト時 |
+| `pwa:update-available` | `{ worker }` | 新しい Service Worker が待機状態になり更新通知を発行したとき |
 
 ---
 
